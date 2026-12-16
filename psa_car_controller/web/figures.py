@@ -66,6 +66,7 @@ def get_figures(car: Car):  # pylint: disable=unused-argument
                                    histfunc="avg")
     consumption_fig.update_layout(yaxis_title="Consumption kWh/100Km", xaxis_title="date")
     consumption_fig.update_xaxes(type="date", tickformat="%d/%m/%Y")
+    consumption_fig.update_traces(hovertemplate="%{x|%d/%m/%Y}<br>average " + CONSUMPTION_HOVER)
 
     consumption_fig_by_speed = px.histogram(data_frame=[{"start_at": 1, "speed_average": 2}], x="start_at",
                                             y="speed_average", histfunc="avg",
@@ -75,6 +76,7 @@ def get_figures(car: Car):  # pylint: disable=unused-argument
     consumption_fig_by_speed.add_trace(go.Scatter(mode="markers", x=[0],
                                                   y=[0], name="Trips"))
     consumption_fig_by_speed.update_layout(xaxis_title="average Speed km/h", yaxis_title="Consumption kWh/100Km")
+    set_consumption_hover(consumption_fig_by_speed, "%{x:.2~f} km/h")
     # battery_table
     battery_table = DataTable(
         id=CHARGINGS_TABLE_ID,
@@ -149,7 +151,20 @@ def get_figures(car: Car):  # pylint: disable=unused-argument
                    y=[0], name="Trips"))
     consumption_fig_by_temp.update_layout(xaxis_title="average temperature in °C",
                                           yaxis_title="Consumption kWh/100Km")
+    set_consumption_hover(consumption_fig_by_temp, "%{x:.2~f} °C")
     return True
+
+
+# a consumption as the hover shows it; <extra></extra> drops the trace name box
+CONSUMPTION_HOVER = "%{y:.2~f} kWh/100 km<extra></extra>"
+
+
+def set_consumption_hover(fig, x_hover):
+    """Hover texts of a consumption chart: its bars (the average of a range) then its trips' points."""
+    bars, trips = fig.data[0], fig.data[1]
+    # a bar's x is its range, as plotly writes it
+    bars.hovertemplate = "%{x}<br>average " + CONSUMPTION_HOVER
+    trips.hovertemplate = x_hover + "<br>" + CONSUMPTION_HOVER
 
 
 def get_battery_curve_fig(row: dict, car: Car):
