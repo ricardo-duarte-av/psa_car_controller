@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from psa_car_controller.psa.connected_car_api import Vehicles, ApiClient
@@ -7,8 +8,10 @@ from tests.data.car_status import ELECTRIC_CAR_STATUS
 
 import unittest
 
+import paho.mqtt.client as mqtt
 from paho.mqtt.client import MQTTMessage
 
+from psa_car_controller.psa.RemoteCredentials import RemoteCredentials
 from psa_car_controller.psa.RemoteClient import MQTT_EVENT_TOPIC, MQTT_RESP_TOPIC, RemoteClient
 from psa_car_controller.psa.remote_events import FAILED, PENDING, SUCCESS
 from tests.utils import get_rc
@@ -202,3 +205,38 @@ class TestRemoteCommand(unittest.TestCase):
         self.assertEqual(1, battery_after("2026-09-21T14:37:10Z", 1))
         # AND a big change over a long gap (asleep then charged) is accepted
         self.assertEqual(95, battery_after("2026-09-21T20:37:10Z", 95))
+
+
+class TestRemoteToken(unittest.TestCase):
+    """The remote token reaches each mqtt client, and a refused one is refreshed without looping."""
+
+    @staticmethod
+    def get_remote_client():
+        remote_client = get_rc()
+        remote_client.mqtt_client = MagicMock()
+        remote_client.manager = MagicMock()
+        remote_client.remoteCredentials = RemoteCredentials("remote refresh token")
+        remote_client.remoteCredentials.access_token = "remote access token"
+        remote_client.remoteCredentials.last_update = datetime.now()
+        return remote_client
+
+    def test_fresh_token_is_set_on_a_new_client(self):
+        # GIVEN a token refreshed seconds ago, then the mqtt client made again (stop() then start())
+        remote_client = self.get_remote_client()
+        remote_client.mqtt_client = MagicMock()
+        # WHEN start() asks for the token
+        self.assertTrue(remote_client._refresh_remote_token())
+        # THEN the new client has it, without asking psa again
+        remote_client.mqtt_client.username_pw_set.assert_called_once_with("IMA_OAUTH_ACCESS_TOKEN",
+                                                                          "remote access token")
+        remote_client.manager.refresh_token_now.assert_not_called()
+
+    def test_refused_token_is_refreshed_once(self):
+        # GIVEN a client the broker refuses (not authorized)
+        remote_client = self.get_remote_client()
+        remote_client._refresh_remote_token = MagicMock(return_value=True)
+        # WHEN paho reconnects and is refused again and again
+        for _ in range(5):
+            remote_client._on_mqtt_disconnect(None, None, mqtt.CONNACK_REFUSED_NOT_AUTHORIZED)
+        # THEN the token is refreshed once, not on every attempt
+        remote_client._refresh_remote_token.assert_called_once_with(force=True)

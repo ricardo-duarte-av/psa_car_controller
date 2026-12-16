@@ -58,8 +58,13 @@ class RemoteClient:
         self._lock = threading.Lock()
         self.update_thread: threading.Timer = None
         self._last_battery = {}  # vin -> (level, event date), the last soc accepted from an event
+        self._last_refused_refresh = None  # when the broker last refused the remote token
 
-    def __on_mqtt_connect(self, client, userdata, result_code, _):  # pylint: disable=unused-argument
+    def __on_mqtt_connect(self, client, userdata, flags, result_code):  # pylint: disable=unused-argument
+        if result_code != mqtt.CONNACK_ACCEPTED:
+            # the broker refused the connection, the disconnect callback follows
+            logger.warning("MQTT connection refused: %s", mqtt.connack_string(result_code))
+            return
         logger.info("Connected with result code %s", result_code)
         topics = [MQTT_RESP_TOPIC + self.account_info.get_mqtt_customer_id() + "/#"]
         for car in self.vehicles_list:
@@ -72,8 +77,23 @@ class RemoteClient:
         logger.warning("Disconnected with result code %d", result_code)
         if result_code == 1:
             self._refresh_remote_token(force=True)
+        elif result_code == mqtt.CONNACK_REFUSED_NOT_AUTHORIZED:
+            logger.warning("The broker refused the remote token")
+            self._refresh_refused_token()
         else:
             logger.warning(mqtt.error_string(result_code))
+
+    def _refresh_refused_token(self):
+        """Get a new remote token after the broker refused the one sent, at most once a token lifetime.
+
+        paho reconnects again and again: refreshing on every refusal would spend the access token
+        refresh budget, and then the otp codes, on a token the broker might refuse anyway.
+        """
+        last = self._last_refused_refresh
+        if last is not None and (datetime.now() - last).total_seconds() < MQTT_TOKEN_TTL:
+            return
+        self._last_refused_refresh = datetime.now()
+        self._refresh_remote_token(force=True)
 
     def _on_mqtt_message(self, client, userdata, msg):  # pylint: disable=unused-argument
         try:
@@ -306,6 +326,9 @@ class RemoteClient:
             if not force and not bad_remote_token and self.remoteCredentials.last_update:
                 last_update: datetime = self.remoteCredentials.last_update
                 if (datetime.now() - last_update).total_seconds() < MQTT_TOKEN_TTL:
+                    # the token is fresh, but the client may be a new one, made by start() after a
+                    # stop(): it needs the token too or the broker refuses it (not authorized)
+                    self._set_mqtt_credentials()
                     return True
             try:
                 if not self.manager.refresh_token_now():
@@ -332,7 +355,7 @@ class RemoteClient:
                     otp_code = self.get_otp_code()
                     self._get_remote_access_token(otp_code)
                 self.remote_token_last_update = datetime.now()
-                self.mqtt_client.username_pw_set("IMA_OAUTH_ACCESS_TOKEN", self.remoteCredentials.access_token)
+                self._set_mqtt_credentials()
                 return True
             except RateLimitException as e:
                 logger.error("Can't refresh remote token please wait... %s", e)
@@ -340,6 +363,10 @@ class RemoteClient:
             except (RequestException, KeyError, AttributeError, RemoteException):
                 logger.exception("Can't refresh remote token, please redo otp procedure")
                 return False
+
+    def _set_mqtt_credentials(self):
+        if self.mqtt_client is not None and self.remoteCredentials.access_token is not None:
+            self.mqtt_client.username_pw_set("IMA_OAUTH_ACCESS_TOKEN", self.remoteCredentials.access_token)
 
     def get_sms_otp_code(self):
         res = self.manager.post(
