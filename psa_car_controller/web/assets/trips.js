@@ -4,6 +4,10 @@
 
 /* days shown open, the older ones are folded */
 const OPEN_DAYS = 3
+/* about how many trips are drawn at first and added by each "Show more": every trip is a score of
+   dash components and dash-renderer slows down with their number, so drawing a few months of trips at
+   once froze the page for most of a minute. Whole days are drawn, so a page can hold a few more. */
+const TRIPS_PAGE = 25
 
 function tripsInRange (data, range) {
   if (!data || !range) return []
@@ -94,10 +98,24 @@ function dayGroup (dayTrips, index) {
   ])
 }
 
-function psaccTripsList (data, range) { // eslint-disable-line no-unused-vars
+/* the newest whole days holding at least `limit` trips (all of them when there are fewer) */
+function newestDays (days, limit) {
+  const shown = []
+  let count = 0
+  for (const day of days) {
+    if (count >= limit) break
+    shown.push(day)
+    count += day.trips.length
+  }
+  return [shown, count]
+}
+
+/* the list, the count, then the "Show more" button's style and label */
+function psaccTripsList (data, range, moreClicks) { // eslint-disable-line no-unused-vars
+  const hidden = { display: 'none' }
   const trips = tripsInRange(data, range)
   if (!trips.length) {
-    return [[h('Div', { className: 'psacc-card psacc-empty' }, 'No trip in this period.')], '']
+    return [[h('Div', { className: 'psacc-card psacc-empty' }, 'No trip in this period.')], '', hidden, '']
   }
   const days = []
   trips.forEach(trip => {
@@ -105,12 +123,18 @@ function psaccTripsList (data, range) { // eslint-disable-line no-unused-vars
     if (!days.length || days[days.length - 1].key !== key) days.push({ key, trips: [] })
     days[days.length - 1].trips.push(trip)
   })
+  const [shownDays, shownCount] = newestDays(days, TRIPS_PAGE * (1 + (moreClicks || 0)))
   const classes = ['psacc-trips-days']
   if (!trips.some(t => isNumber(t.consumption_fuel) && t.consumption_fuel > 0)) classes.push('psacc-no-fuel')
   if (!trips.some(t => isNumber(t.start_level) || isNumber(t.end_level))) classes.push('psacc-no-battery')
   const distance = trips.reduce((sum, t) => sum + (t.distance || 0), 0)
   const count = `${trips.length} ${trips.length === 1 ? 'trip' : 'trips'} · ${fmt(distance, 1)} km`
-  return [[h('Div', { className: classes.join(' ') }, days.map((day, index) => dayGroup(day.trips, index)))], count]
+  const left = trips.length - shownCount
+  const more = left > 0
+    ? [{}, `Show more · ${left} older ${left === 1 ? 'trip' : 'trips'}`]
+    : [hidden, '']
+  const list = h('Div', { className: classes.join(' ') }, shownDays.map((day, index) => dayGroup(day.trips, index)))
+  return [[list], count, ...more]
 }
 
 function csvValue (value) {

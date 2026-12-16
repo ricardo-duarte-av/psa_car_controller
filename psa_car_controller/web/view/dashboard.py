@@ -124,6 +124,9 @@ def trips_panel():
             dcc.Download(id="trips-download"),
         ]),
         html.Div(id="trips-list", className="psacc-trips"),
+        # the list holds the newest trips only, this draws older ones (see TRIPS_PAGE in trips.js)
+        html.Div(html.Button(id="trips-more", type="button", n_clicks=0, className="psacc-button"),
+                 className="psacc-trips-more"),
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle(id="tab_trips_popup-title")),
             dbc.ModalBody([
@@ -191,9 +194,10 @@ def register_callbacks(dash_app):
         State("clientside-config-store", "data"),
     )
     dash_app.clientside_callback(
-        "function(data, range) { return psaccTripsList(data, range) }",
-        [Output("trips-list", "children"), Output("trips-count", "children")],
-        [Input("clientside-data-store", "data"), Input("date-slider", "value")],
+        "function(data, range, more) { return psaccTripsList(data, range, more) }",
+        [Output("trips-list", "children"), Output("trips-count", "children"),
+         Output("trips-more", "style"), Output("trips-more", "children")],
+        [Input("clientside-data-store", "data"), Input("date-slider", "value"), Input("trips-more", "n_clicks")],
     )
     dash_app.clientside_callback(
         "function(clicks, data, range) { return psaccExportTrips(clicks, data, range) }",
