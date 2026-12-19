@@ -90,6 +90,8 @@ class PSAClient:
                                           self.manager,
                                           remote_credentials)
         self.remote_client.event_broker.add_listener(self._record_battery_event)
+        self.manager.auth_state.add_listener(
+            lambda state: self.remote_client.event_broker.publish("auth", state))
         self._psa_trips_cache = {}  # vin -> (fetch date, trips)
 
     def get_app_name(self):
@@ -473,6 +475,10 @@ class PSAClient:
         car = self.vehicles_list.get_car_by_vin(vin)
         if cache and car.status is not None:
             res = car.status
+        elif self.manager.auth_state.is_expired():
+            # psa refuses the login: asking only fails again, the last known status is still worth showing
+            logger.debug("get_vehicle_info: login expired, keeping the last known status")
+            res = car.status
         else:
             for _ in range(0, 2):
                 try:
@@ -484,7 +490,12 @@ class PSAClient:
                         return res
                 except (ApiException, HTTPError) as ex:
                     logger.error("get_vehicle_info: ApiException: %s", ex, exc_info_debug=True)
-            car.status = res
+                    if self.manager.auth_state.is_expired():
+                        break  # this call found the login expired: keep the last known status
+            if self.manager.auth_state.is_expired():
+                res = car.status
+            else:
+                car.status = res
         return res
 
     def __refresh_vehicle_info(self):

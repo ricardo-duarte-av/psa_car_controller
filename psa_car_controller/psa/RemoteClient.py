@@ -15,6 +15,7 @@ from psa_car_controller.psa.constants import INPROGRESS, DEFAULT_PRECONDITIONING
     DELAYED_CHARGE, REMOTE_URL
 from psa_car_controller.psa.mqtt_request import MQTTRequest
 from psa_car_controller.psa.oauth import OpenIdCredentialManager
+from psa_car_controller.psa.auth_state import REMOTE
 from psa_car_controller.common.utils import RateLimitException, rate_limit, parse_hour, TIMEOUT_IN_S
 from psa_car_controller.psa.otp.otp import ConfigException, save_otp, load_otp
 from psa_car_controller.psa.remote_events import CommandRegistry, CommandResult, EventBroker, describe_refusal, \
@@ -66,6 +67,7 @@ class RemoteClient:
             logger.warning("MQTT connection refused: %s", mqtt.connack_string(result_code))
             return
         logger.info("Connected with result code %s", result_code)
+        self.manager.auth_state.set_ok(REMOTE)
         topics = [MQTT_RESP_TOPIC + self.account_info.get_mqtt_customer_id() + "/#"]
         for car in self.vehicles_list:
             topics.append(MQTT_EVENT_TOPIC + car.vin)
@@ -356,12 +358,19 @@ class RemoteClient:
                     self._get_remote_access_token(otp_code)
                 self.remote_token_last_update = datetime.now()
                 self._set_mqtt_credentials()
+                self.manager.auth_state.set_ok(REMOTE)
                 return True
             except RateLimitException as e:
                 logger.error("Can't refresh remote token please wait... %s", e)
                 return False
-            except (RequestException, KeyError, AttributeError, RemoteException):
+            except RequestException:
+                # psa unreachable: the remote login may well be fine, try again later
+                logger.exception("Can't refresh remote token")
+                return False
+            except (KeyError, AttributeError, RemoteException, ConfigException) as e:
                 logger.exception("Can't refresh remote token, please redo otp procedure")
+                self.manager.auth_state.set_failed(REMOTE, "PSA refused the remote login ({})".format(
+                    type(e).__name__))
                 return False
 
     def _set_mqtt_credentials(self):
@@ -442,6 +451,7 @@ class RemoteClient:
         otp_session = load_otp()
         if otp_session is None or force_new:
             logger.error("Please redo otp config")
+            self.manager.auth_state.set_failed(REMOTE, "the otp isn't set up")
             return False
         self.otp = otp_session
         return True

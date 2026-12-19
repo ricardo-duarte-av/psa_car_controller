@@ -10,6 +10,7 @@ from dash.exceptions import PreventUpdate
 
 from psa_car_controller.common import utils
 from psa_car_controller.common.mylogger import CustomLogger
+from psa_car_controller.psa import auth_state
 from psa_car_controller.psacc.application.car_controller import PSACarController
 from psa_car_controller.psacc.model.car import Car
 from psa_car_controller.psacc.model.charge import Charge
@@ -94,7 +95,30 @@ def add_header(el):
                    target="_blank", rel="noopener", className="psacc-chip-link", title="Release notes"),
             dcc.Link([icon("settings"), html.Span("Settings", className="visually-hidden")],
                      href=dash_app.get_relative_path("/config"), className="psacc-icon-button", title="Settings")])])
+    banner = auth_banner()
+    if banner is not None:
+        return header, banner, el
     return header, el
+
+
+def auth_banner():
+    """A red banner on every page while psa refuses the login, with the way to fix it."""
+    try:
+        auth = APP.myp.manager.auth_state.to_dict()
+    except AttributeError:  # not set up yet
+        return None
+    if auth["state"] == auth_state.EXPIRED:
+        text = "The login to PSA has expired: nothing is read from the car until you log in again."
+        link = "Log in again"
+    elif auth["state"] == auth_state.REMOTE_EXPIRED:
+        text = "The remote login to PSA has expired: commands can't reach the car until you redo the OTP setup."
+        link = "Redo the OTP setup"
+    else:
+        return None
+    since = auth["since"][:16].replace("T", " ") + " UTC" if auth["since"] else ""
+    return dbc.Alert(color="danger", className="m-2", children=[
+        html.Strong(text), " ", html.Span(f"Since {since} ({auth['reason']}). " if since else ""),
+        dcc.Link(link, href=dash_app.get_relative_path(auth["login_path"]), className="alert-link")])
 
 
 @dash_app.callback(Output('page-content', 'children'),

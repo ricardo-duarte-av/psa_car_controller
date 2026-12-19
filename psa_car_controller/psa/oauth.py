@@ -12,6 +12,7 @@ from requests import Response, RequestException
 
 from psa_car_controller.common.utils import rate_limit, TIMEOUT_IN_S
 from psa_car_controller.psa import connected_car_api
+from psa_car_controller.psa.auth_state import AuthState, API
 from psa_car_controller.psa.connected_car_api import ApiClient
 from psa_car_controller.psa.connected_car_api.rest import ApiException
 
@@ -40,6 +41,10 @@ class OpenIdCredentialManager(CredentialManager):
         self.refresh_callbacks = []
         self.code_verifier = None
         self.redirect_uri = None
+        self.auth_state = AuthState()
+        # the refresh token psa refused for good (invalid_grant): sending it again only burns the
+        # refresh budget, so it isn't until a new login replaces it
+        self._dead_refresh_token = None
 
     def _grant_password_request_realm(self, login: str, password: str, realm: str) -> dict:
         return {"grant_type": 'password', "username": login, "scope": ' '.join(self.service_information.scopes),
@@ -56,6 +61,8 @@ class OpenIdCredentialManager(CredentialManager):
         self._token_request({"grant_type": 'authorization_code', "code": code,
                              "redirect_uri": self.redirect_uri, "code_verifier": self.code_verifier},
                             False)
+        self._dead_refresh_token = None
+        self.auth_state.set_ok(API)
 
     @staticmethod
     def _is_token_expired(response: Response) -> bool:
@@ -73,18 +80,39 @@ class OpenIdCredentialManager(CredentialManager):
     def access_token(self):
         return self._access_token
 
-    @rate_limit(6, 1800)
     def refresh_token_now(self):
+        if self.refresh_token is None:
+            self.auth_state.set_failed(API, "not logged in")
+            return False
+        if self.refresh_token == self._dead_refresh_token:
+            logger.debug("Refresh token refused by psa earlier, waiting for a new login")
+            return False
+        return self._refresh_token_limited()
+
+    @rate_limit(6, 1800)
+    def _refresh_token_limited(self):
+        refresh_token = self.refresh_token
         try:
             self._refresh_token()
             for refresh_callback in self.refresh_callbacks:
                 refresh_callback()
+            self.auth_state.set_ok(API)
             return True
         except OAuthError as e:
             logger.error("Can't refresh token: %s", e)
+            if self.is_login_refused(e):
+                self._dead_refresh_token = refresh_token
+                self.auth_state.set_failed(API, "PSA refused the login ({})".format(e.error))
         except RequestException as e:
+            # psa unreachable: the login may well be fine, try again later
             logger.error("Can't refresh token: %s", e)
         return False
+
+    @staticmethod
+    def is_login_refused(error: OAuthError) -> bool:
+        """True when psa refused the refresh token itself, not when it failed to answer."""
+        return error.error in ("invalid_grant", "invalid_token") or \
+            error.status_code == HTTPStatus.UNAUTHORIZED
 
     def request(self, method, url, **kwargs):  # pylint: disable=W0221
         if "timeout" not in kwargs:

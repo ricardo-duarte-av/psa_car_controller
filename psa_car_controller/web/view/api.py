@@ -282,6 +282,14 @@ def get_version():
     return jsonify({"version": __version__})
 
 
+@app.route('/auth')
+def get_auth():
+    """Whether psacc is still logged in to psa: state is ok, expired (log in again at login_path),
+    remote_expired (redo the otp setup at login_path) or unknown (nothing tried yet). The same
+    object is pushed as an "auth" event on /events when it changes."""
+    return jsonify(APP.myp.manager.auth_state.to_dict())
+
+
 @app.route('/commands')
 def get_commands():
     vin = request.args.get('vin', None)
