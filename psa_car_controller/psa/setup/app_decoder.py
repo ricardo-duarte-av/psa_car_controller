@@ -9,7 +9,7 @@ from psa_car_controller.psa.constants import BRAND
 from psa_car_controller.psa.setup.apk_parser import ApkParser
 from psa_car_controller.psa.setup.github import urlretrieve_from_github
 from psa_car_controller.psacc.application.car_controller import PSACarController
-from psa_car_controller.psacc.application.psa_client import PSAClient
+from psa_car_controller.psacc.application.psa_client import PSAClient, DEFAULT_CONFIG_FILENAME
 from psa_car_controller.psacc.application.charge_control import ChargeControl, ChargeControls
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,18 @@ logger = logging.getLogger(__name__)
 GITHUB_USER = "flobz"
 GITHUB_REPO = "psa_apk"
 TIMEOUT_IN_S = 30
+
+
+def saved_customer_id(brand_code: str, name=DEFAULT_CONFIG_FILENAME):
+    """The customer id of a previous setup of the same brand, or None."""
+    try:
+        with open(name, "r", encoding="utf-8") as f:
+            customer_id = json.load(f).get("customer_id", None)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(customer_id, str) and customer_id.startswith(brand_code + "-"):
+        return customer_id
+    return None
 
 
 def get_content_from_apk(filename: str, country_code: str) -> ApkParser:
@@ -39,6 +51,29 @@ class InitialSetup:
         self.country_code = country_code
         self.user_info = None
         self.customer_id = None
+        self.token = None
+        brand_code = BRAND[package_name]["brand_code"]
+        try:
+            self.token = self.__fetch_token(apk_parser, client_email, client_password)
+            self.user_info = self.__fetch_user_info()
+            self.customer_id = brand_code + "-" + self.user_info["id"]
+        except ConnectionError:
+            # The legacy id-dcr login only tells the customer id (and the cars' labels). When it's down
+            # (psa's cdn answering 500 or timing out), a previous setup's customer id does as well: it
+            # doesn't change for an account, and the login itself goes through oauth.
+            self.customer_id = saved_customer_id(brand_code)
+            if self.customer_id is None:
+                raise
+            logger.warning("Legacy login unavailable, reusing the customer id of the saved config")
+            self.user_info = {"vehicles": []}
+
+        self.psacc = PSAClient(None, self.client_id, self.client_secret,
+                               None, self.customer_id, BRAND[self.package_name]["realm"],
+                               self.country_code, brand_code)
+
+    @staticmethod
+    def __fetch_token(apk_parser, client_email, client_password):
+        res = None
         try:
             res = requests.post(apk_parser.host_brandid_prod + "/GetAccessToken",
                                 headers={
@@ -56,11 +91,10 @@ class InitialSetup:
                                 )
             data = res.json()
             if token := data.get("accessToken"):
-                self.token = token
-            elif token := data.get("token"):
-                self.token = token
-            else:
-                raise ConnectionError("No access token in response:", res.text)
+                return token
+            if token := data.get("token"):
+                return token
+            raise ConnectionError("No access token in response:", res.text)
         except ConnectionError as e:
             raise e
         except Exception as ex:
@@ -72,14 +106,6 @@ class InitialSetup:
                 pass
             logger.error(msg)
             raise ConnectionError(msg) from ex
-
-        # Psacc
-        self.user_info = self.__fetch_user_info()
-        self.customer_id = BRAND[self.package_name]["brand_code"] + "-" + self.user_info["id"]
-
-        self.psacc = PSAClient(None, self.client_id, self.client_secret,
-                               None, self.customer_id, BRAND[self.package_name]["realm"],
-                               self.country_code, BRAND[self.package_name]["brand_code"])
 
     def __fetch_user_info(self):
         try:
@@ -123,7 +149,7 @@ class InitialSetup:
             raise ValueError(
                 "No vehicle in your account is compatible with this API, you vehicle is probably too old...")
 
-        for vehicle in self.user_info["vehicles"]:
+        for vehicle in self.user_info.get("vehicles", []):
             if vin := vehicle.get("vin"):
                 car = self.psacc.vehicles_list.get_car_by_vin(vin)
                 if car is not None and "short_label" in vehicle and car.label == "unknown":
